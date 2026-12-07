@@ -15,6 +15,7 @@ from st_aggrid import AgGrid, GridOptionsBuilder, JsCode
 st.set_page_config(page_title="LNB Lineups", layout="wide")
 
 MAPA_TIMES = {
+    # NBB CAIXA
     "BAU": "BAURU",
     "BCE": "B. CEARENSE",
     "BOT": "BOTAFOGO",
@@ -33,6 +34,13 @@ MAPA_TIMES = {
     "SJO": "SAO JOSE",
     "UCO": "UNICO",
     "UFC": "UNIFACISA",
+    # LIGA OURO
+    "ASS": "ASSIS",
+    "BRU": "BRUSQUE",
+    "FLU": "FLUMINENSE",
+    "OLY": "OLYMPICO",
+    "RCB": "RIO CLARO",
+    "TAT": "TATUI",
 }
 
 PADRAO_SIGLAS_TIMES = re.compile(
@@ -103,7 +111,7 @@ def aplicar_css_global():
     )
 
 
-@st.cache_data(max_entries=4, show_spinner=False)
+@st.cache_data(max_entries=6, show_spinner=False)
 def carregar_banner_html(prefixo, tipo="header"):
     img_path = next(
         (
@@ -134,10 +142,32 @@ def carregar_banner_html(prefixo, tipo="header"):
     """
 
 
-def exibir_banner(prefixo, tipo="header"):
-    html = carregar_banner_html(prefixo, tipo)
-    if html:
-        st.markdown(html, unsafe_allow_html=True)
+def exibir_banner(prefixos, tipo="header"):
+    if isinstance(prefixos, str):
+        prefixos = [prefixos]
+    for pref in prefixos:
+        html = carregar_banner_html(pref, tipo)
+        if html:
+            st.markdown(html, unsafe_allow_html=True)
+            return
+
+
+def descobrir_competicoes():
+    arquivos_planilha = sorted(
+        f for f in os.listdir(".")
+        if not f.startswith("~$") and f.lower().endswith((".xlsx", ".xls", ".csv"))
+    )
+    competicoes = {}
+    for f in arquivos_planilha:
+        nome_low = f.lower()
+        if "lo2027" in nome_low or "ouro" in nome_low:
+            competicoes["LIGA OURO 2026/2027"] = f
+        else:
+            competicoes["NBB CAIXA 2026/2027"] = f
+
+    # Garante NBB primeiro e Liga Ouro em segundo quando ambos existirem
+    ordem_preferida = ["NBB CAIXA 2026/2027", "LIGA OURO 2026/2027"]
+    return {k: competicoes[k] for k in ordem_preferida if k in competicoes}
 
 
 def nome_completo_time(sigla):
@@ -241,7 +271,7 @@ def gerar_combinacoes_cached(jogadores_tuple, r):
 # ==============================================================================
 # 3. CARREGAMENTO E MOTOR DE AGREGAÇÃO (CACHEADO)
 # ==============================================================================
-@st.cache_data(max_entries=2, show_spinner=False)
+@st.cache_data(max_entries=4, show_spinner=False)
 def load_data(planilha, mtime):
     df = pd.read_csv(planilha) if planilha.lower().endswith(".csv") else pd.read_excel(planilha)
     df["DUR_S"] = df["D"].apply(dur_to_sec)
@@ -449,28 +479,37 @@ def construir_tabela_exibicao(agg, modo_exibicao):
 # 4. INTERFACE E FILTROS
 # ==============================================================================
 aplicar_css_global()
-exibir_banner("headerNBB", tipo="header")
 
-arquivos = os.listdir(".")
-planilha = next((f for f in arquivos if f.lower().endswith((".xlsx", ".xls", ".csv"))), None)
-if not planilha:
-    st.error(f"Nenhuma planilha encontrada no repositório. Arquivos atuais: {arquivos}")
+competicoes_disponiveis = descobrir_competicoes()
+if not competicoes_disponiveis:
+    st.error(f"Nenhuma planilha encontrada no repositório. Arquivos atuais: {os.listdir('.')}")
     st.stop()
 
+st.sidebar.header("Filtros")
+
+opcoes_comp = list(competicoes_disponiveis.keys())
+if len(opcoes_comp) > 1:
+    comp_sel = st.sidebar.selectbox("Competição", opcoes_comp, key="comp_sel")
+else:
+    comp_sel = opcoes_comp[0]
+
+planilha = competicoes_disponiveis[comp_sel]
 mtime_planilha = os.path.getmtime(planilha)
 df_raw = load_data(planilha, mtime_planilha)
 
+if comp_sel == "LIGA OURO 2026/2027":
+    exibir_banner(["headerLO", "headerOURO", "headerNBB"], tipo="header")
+else:
+    exibir_banner("headerNBB", tipo="header")
+
 st.markdown(
-    """
+    f"""
     <h1 style="text-align: left; font-size: 28px; font-weight: 700; margin-top: 0px; margin-bottom: 12px;">
-        NBB CAIXA 2026/2027
+        {comp_sel}
     </h1>
     """,
     unsafe_allow_html=True,
 )
-
-# Sidebar
-st.sidebar.header("Filtros")
 
 modo_exibicao = st.sidebar.selectbox(
     "Modo de Exibição",
@@ -478,11 +517,14 @@ modo_exibicao = st.sidebar.selectbox(
 )
 
 todos_times = sorted(df_raw["Time"].dropna().unique(), key=nome_completo_time)
+if "times_sel" in st.session_state:
+    st.session_state["times_sel"] = [t for t in st.session_state["times_sel"] if t in todos_times]
+
 times_sel = st.sidebar.multiselect(
     "Time(s) (vazio = todos)",
     todos_times,
-    default=[],
     format_func=nome_completo_time,
+    key="times_sel",
 )
 
 df_opcoes = df_raw[df_raw["Time"].isin(times_sel)] if times_sel else df_raw
@@ -491,15 +533,17 @@ tamanho_label = st.sidebar.selectbox("Tamanho da Combinação", list(OPCOES_TAMA
 tamanho_comb = OPCOES_TAMANHO[tamanho_label]
 
 todos_atletas = sorted({p for tup in df_opcoes["JOGADORES_TUPLE"] for p in tup}, key=chave_num_atleta)
-atletas_sel = st.sidebar.multiselect("Filtrar por Atleta(s) em Quadra", todos_atletas)
+if "atletas_sel" in st.session_state:
+    st.session_state["atletas_sel"] = [a for a in st.session_state["atletas_sel"] if a in todos_atletas]
+
+atletas_sel = st.sidebar.multiselect("Filtrar por Atleta(s) em Quadra", todos_atletas, key="atletas_sel")
 
 mando_atual = st.session_state.get("mando_sel", "Ambos")
 df_opcoes_mando = df_opcoes[df_opcoes["MANDO"] == mando_atual] if mando_atual != "Ambos" else df_opcoes
 
 jogos = sorted(df_opcoes_mando["ID"].dropna().unique(), key=chave_ordenacao_mista)
-jogos_validos_default = [j for j in st.session_state.get("jogos_sel", []) if j in jogos]
 if "jogos_sel" in st.session_state:
-    st.session_state["jogos_sel"] = jogos_validos_default
+    st.session_state["jogos_sel"] = [j for j in st.session_state["jogos_sel"] if j in jogos]
 
 jogos_sel = st.sidebar.multiselect("Jogos (vazio = todos)", jogos, key="jogos_sel")
 
@@ -510,7 +554,10 @@ mando_sel = st.sidebar.selectbox(
 )
 
 quartos = sorted(df_opcoes_mando["P"].dropna().unique(), key=chave_ordenacao_mista)
-quartos_sel = st.sidebar.multiselect("Períodos (vazio = todos)", quartos, default=[])
+if "quartos_sel" in st.session_state:
+    st.session_state["quartos_sel"] = [q for q in st.session_state["quartos_sel"] if q in quartos]
+
+quartos_sel = st.sidebar.multiselect("Períodos (vazio = todos)", quartos, key="quartos_sel")
 
 col_f1, col_f2 = st.sidebar.columns(2)
 min_jogos = col_f1.number_input("Mín. Jogos", min_value=1, value=1, step=1)
@@ -780,7 +827,7 @@ custom_css = {
 }
 
 altura_tabela = min(max(len(tabela) * 29 + 37, 180), 520)
-grid_key = f"grid_{modo_exibicao}_{tamanho_comb}_{mando_sel}_{len(agg)}_{agg['DUR_S'].sum()}"
+grid_key = f"grid_{comp_sel}_{modo_exibicao}_{tamanho_comb}_{mando_sel}_{len(agg)}_{agg['DUR_S'].sum()}"
 
 AgGrid(
     tabela,
@@ -793,4 +840,7 @@ AgGrid(
     fit_columns_on_grid_load=False,
 )
 
-exibir_banner("footerNBB", tipo="footer")
+if comp_sel == "LIGA OURO 2026/2027":
+    exibir_banner(["footerLO", "footerOURO", "footerNBB"], tipo="footer")
+else:
+    exibir_banner("footerNBB", tipo="footer")
